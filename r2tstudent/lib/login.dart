@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:r2tinstitute/homewidget.dart';
 
 class LoginWidget extends StatefulWidget {
   const LoginWidget({super.key});
@@ -11,138 +13,257 @@ class LoginWidget extends StatefulWidget {
 class _LoginWidgetState extends State<LoginWidget> {
   final _formKey = GlobalKey<FormState>();
 
-  // ✅ Prefilled testing credentials (Student)
-  final TextEditingController _emailController =
-      TextEditingController(text: 'student@gmail.com');
-  final TextEditingController _passwordController =
-      TextEditingController(text: 'student');
+  final TextEditingController _emailController = TextEditingController();
+  final TextEditingController _passwordController = TextEditingController();
 
-  void _login() {
+  String _hash(String v) => v.trim(); // placeholder
+
+  // ======================================================
+  // LOGIN
+  // ======================================================
+  Future<void> _login() async {
     if (!_formKey.currentState!.validate()) return;
 
     final email = _emailController.text.trim();
-    final password = _passwordController.text.trim();
+    final password = _hash(_passwordController.text);
 
-    // ✅ Single hard-coded credential
-    if (email == 'student@gmail.com' && password == 'student') {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('🚧 Development in Progress'),
-          backgroundColor: Colors.black,
-        ),
-      );
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Invalid email or password'),
-          backgroundColor: Colors.red,
-        ),
-      );
+    try {
+      final snap = await FirebaseFirestore.instance
+          .collection('students')
+          .where('email', isEqualTo: email)
+          .limit(1)
+          .get();
+
+      if (snap.docs.isEmpty) {
+        _showNotRegisteredDialog();
+        return;
+      }
+
+      final doc = snap.docs.first;
+      final data = doc.data();
+
+      if (data['passwordHash'] != password) {
+        _showSnack('❌ Wrong password', Colors.red);
+        return;
+      }
+
+      final status = data['status'];
+
+      if (status == 'pending') {
+        _showSnack(
+          '⏳ Your registration is under admin review',
+          Colors.orange,
+        );
+        return;
+      }
+
+      if (status == 'rejected') {
+        _showSnack(
+          '❌ Rejected: ${data['rejectedReason'] ?? 'Contact admin'}',
+          Colors.red,
+        );
+        return;
+      }
+
+      if (status == 'active') {
+        await doc.reference.update({
+          'lastLoginAt': FieldValue.serverTimestamp(),
+        });
+
+        _showSnack('✅ Login successful', Colors.green);
+
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(builder: (_) => const HomeWidget()),
+        );
+      }
+    } catch (e) {
+      _showSnack('Login failed: $e', Colors.red);
     }
   }
 
-  void _forgotPassword() {
-    debugPrint('Forgot Password clicked');
+  // ======================================================
+  // NOT REGISTERED
+  // ======================================================
+  void _showNotRegisteredDialog() {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('Not Registered'),
+        content: const Text(
+          'You are not registered with R2T.\nWould you like to register?',
+        ),
+        actions: [
+          _pillOutlineButton(
+            label: 'Cancel',
+            onTap: () => Navigator.pop(context),
+          ),
+          _pillFilledButton(
+            label: 'Yes',
+            onTap: () {
+              Navigator.pop(context);
+              _openRegisterDialog();
+            },
+          ),
+        ],
+      ),
+    );
   }
 
+  // ======================================================
+  // REGISTER
+  // ======================================================
+  void _openRegisterDialog() {
+    final formKey = GlobalKey<FormState>();
+
+    final name = TextEditingController();
+    final email = TextEditingController();
+    final phone = TextEditingController();
+    final pass = TextEditingController();
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: const Text('Student Registration'),
+        content: SizedBox(
+          width: 420,
+          child: Form(
+            key: formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _field(name, 'Name', Icons.person),
+                const SizedBox(height: 12),
+                _field(email, 'Email', Icons.email),
+                const SizedBox(height: 12),
+                _field(phone, 'Phone Number', Icons.phone),
+                const SizedBox(height: 12),
+                _field(pass, 'Password', Icons.lock, obscure: true),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          _pillOutlineButton(
+            label: 'Cancel',
+            onTap: () => Navigator.pop(context),
+          ),
+          _pillFilledButton(
+            label: 'Submit',
+            onTap: () async {
+              if (!formKey.currentState!.validate()) return;
+
+              await FirebaseFirestore.instance.collection('students').add({
+                'name': name.text.trim(),
+                'email': email.text.trim(),
+                'phoneNumber': phone.text.trim(),
+                'passwordHash': _hash(pass.text),
+                'status': 'pending',
+                'requestedFrom': 'studentApp',
+                'createdAt': FieldValue.serverTimestamp(),
+              });
+
+              Navigator.pop(context);
+
+              _showSnack(
+                '✅ Registration submitted. Await admin approval.',
+                Colors.green,
+              );
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ======================================================
+  // UI
+  // ======================================================
   @override
   Widget build(BuildContext context) {
-    final screenWidth = MediaQuery.of(context).size.width;
-    final fieldWidth = screenWidth * 0.33;
-
     return Scaffold(
       body: RawKeyboardListener(
         focusNode: FocusNode(),
-        onKey: (event) {
-          if (event is RawKeyDownEvent &&
-              event.logicalKey == LogicalKeyboardKey.enter) {
-            _login();
-          }
-        },
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Opacity(
-              opacity: 0.6,
-              child: Image.asset(
-                'assets/images/loginbackground.png',
-                fit: BoxFit.cover,
+        onKey: (e) =>
+            e is RawKeyDownEvent && e.logicalKey == LogicalKeyboardKey.enter
+                ? _login()
+                : null,
+        child: Center(
+          child: Form(
+            key: _formKey,
+            child: SizedBox(
+              width: 380,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _field(_emailController, 'Email', Icons.email),
+                  const SizedBox(height: 16),
+                  _field(_passwordController, 'Password', Icons.lock,
+                      obscure: true),
+                  const SizedBox(height: 32),
+                  _pillFilledButton(label: 'Login', onTap: _login),
+                  TextButton(
+                    onPressed: _openRegisterDialog,
+                    child: const Text('Register',
+                        style: TextStyle(color: Colors.black)),
+                  )
+                ],
               ),
             ),
-            Center(
-              child: SingleChildScrollView(
-                child: Form(
-                  key: _formKey,
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(maxWidth: fieldWidth),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        TextFormField(
-                          controller: _emailController,
-                          keyboardType: TextInputType.emailAddress,
-                          decoration: const InputDecoration(
-                            labelText: 'Email',
-                            prefixIcon: Icon(Icons.email),
-                          ),
-                          onFieldSubmitted: (_) => _login(),
-                          validator: (value) {
-                            if (value == null || value.trim().isEmpty) {
-                              return 'Please enter an email';
-                            }
-                            if (!RegExp(
-                              r'^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$',
-                            ).hasMatch(value.trim())) {
-                              return 'Please enter a valid email';
-                            }
-                            return null;
-                          },
-                        ),
-                        const SizedBox(height: 16),
-                        TextFormField(
-                          controller: _passwordController,
-                          obscureText: true,
-                          decoration: const InputDecoration(
-                            labelText: 'Password',
-                            prefixIcon: Icon(Icons.lock),
-                          ),
-                          onFieldSubmitted: (_) => _login(),
-                          validator: (value) {
-                            if (value == null || value.trim().isEmpty) {
-                              return 'Please enter a password';
-                            }
-                            return null;
-                          },
-                        ),
-                        const SizedBox(height: 38),
-                        ElevatedButton(
-                          onPressed: _login,
-                          style: ElevatedButton.styleFrom(
-                            foregroundColor: Colors.white,
-                            backgroundColor: Colors.grey[800],
-                            padding: const EdgeInsets.symmetric(vertical: 14),
-                            minimumSize: const Size(120, 40),
-                            textStyle: const TextStyle(fontSize: 15),
-                          ),
-                          child: const Text('Login'),
-                        ),
-                        const SizedBox(height: 16),
-                        TextButton(
-                          onPressed: _forgotPassword,
-                          child: const Text(
-                            'Forgot Password?',
-                            style: TextStyle(color: Colors.grey),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
+  }
+
+  Widget _field(TextEditingController c, String label, IconData icon,
+      {bool obscure = false}) {
+    return TextFormField(
+      controller: c,
+      obscureText: obscure,
+      validator: (v) => v == null || v.isEmpty ? 'Required' : null,
+      decoration: InputDecoration(labelText: label, prefixIcon: Icon(icon)),
+    );
+  }
+
+  Widget _pillFilledButton(
+      {required String label, required VoidCallback onTap}) {
+    return SizedBox(
+      height: 42,
+      child: ElevatedButton(
+        onPressed: onTap,
+        style: ElevatedButton.styleFrom(
+          backgroundColor: Colors.black,
+          shape: const StadiumBorder(),
+        ),
+        child: Text(label),
+      ),
+    );
+  }
+
+  Widget _pillOutlineButton(
+      {required String label, required VoidCallback onTap}) {
+    return SizedBox(
+      height: 42,
+      child: OutlinedButton(
+        onPressed: onTap,
+        style: OutlinedButton.styleFrom(
+          shape: const StadiumBorder(),
+          side: const BorderSide(color: Colors.black),
+        ),
+        child: Text(label),
+      ),
+    );
+  }
+
+  void _showSnack(String msg, Color color) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
   }
 }
